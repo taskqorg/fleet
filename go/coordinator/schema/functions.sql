@@ -234,9 +234,7 @@ BEGIN
  SELECT array_agg(n.id) INTO eids
  FROM new_rows n
  JOIN old_rows o ON o.id = n.id
- WHERE (o.kind, o.state, o.project_id, o.task_id, o.session_id, o.bot_id, o.experiment_id, o.system_actor, o.profile_id, o.model, o.host_id, o.account_id, o.harness, o.started_at, o.tombstoned_at, o.data->>'connection', o.data->>'tool')
-    IS DISTINCT FROM
-    (n.kind, n.state, n.project_id, n.task_id, n.session_id, n.bot_id, n.experiment_id, n.system_actor, n.profile_id, n.model, n.host_id, n.account_id, n.harness, n.started_at, n.tombstoned_at, n.data->>'connection', n.data->>'tool');
+ WHERE fleet_spend_execution_changed(o, n);
  IF eids IS NOT NULL THEN
   PERFORM fleet_refresh_execution_spend_ids(eids);
  END IF;
@@ -326,9 +324,7 @@ BEGIN
  SELECT array_agg(n.execution_id) INTO eids
  FROM new_rows n
  JOIN old_rows o ON o.execution_id = n.execution_id
- WHERE (to_jsonb(o) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
-    IS DISTINCT FROM
-    (to_jsonb(n) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis']);
+ WHERE fleet_spend_totals_changed(o, n);
  IF eids IS NOT NULL THEN
   PERFORM fleet_refresh_execution_spend_ids(eids);
  END IF;
@@ -673,13 +669,65 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.fleet_change()
  RETURNS trigger
  LANGUAGE plpgsql
-AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; work_state text; work_observation observation; work jsonb; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_OP = 'UPDATE' THEN
+AS $function$ DECLARE r record; k text; i text; t text; s text; h text; w text; ek text; st text; signal text; task_signal text; work_state text; work_observation observation; work jsonb; spend text; ep text; BEGIN IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF; IF TG_OP = 'UPDATE' THEN
  IF TG_TABLE_NAME = 'event' THEN
   IF OLD.frame_digest IS NULL AND NEW.frame_digest IS NOT NULL THEN RETURN NULL; END IF;
  ELSIF TG_TABLE_NAME = 'command' THEN
   IF OLD.payload_refs IS NULL AND NEW.payload_refs IS NOT NULL AND OLD.updated_at = NEW.updated_at THEN RETURN NULL; END IF;
  END IF;
-END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w := r.holder; st := nullif(r.target, ''); ELSIF TG_TABLE_NAME IN ('project_recommendation', 'project_recommendation_by_capability') THEN k := 'project-recommendation'; i := r.id; ELSIF TG_TABLE_NAME IN ('delivery_state', 'delivery_pr', 'delivery_run', 'delivery_release', 'delivery_check') THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) = (to_jsonb(NEW) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) THEN RETURN NULL; END IF; k := 'delivery'; i := r.id; ELSIF TG_TABLE_NAME = 'host_observation' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{last_seen_at,updated_at}'::text[]) = (to_jsonb(NEW) - '{last_seen_at,updated_at}'::text[]) THEN RETURN NULL; END IF; k := 'host'; i := r.id; h := r.id; ELSIF TG_TABLE_NAME = 'host_diagnosis' THEN IF TG_OP = 'UPDATE' AND OLD.reported_at IS NOT DISTINCT FROM NEW.reported_at THEN RETURN NULL; END IF; k := 'host'; i := r.host_id; h := r.host_id; ELSIF TG_TABLE_NAME IN ('managed_account', 'api_connection') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; w := r.holder; ELSIF TG_TABLE_NAME = 'connection_key' THEN k := 'connection-key'; i := r.id; ELSIF TG_TABLE_NAME IN ('access_grant', 'access_server') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; ELSIF TG_TABLE_NAME = 'project_app' THEN k := 'project-app'; i := r.id; ELSIF TG_TABLE_NAME = 'session' THEN k := 'session'; i := r.id; s := r.id; ELSIF TG_TABLE_NAME IN ('message', 'event') THEN k := 'event'; i := r.id; s := r.session_id; ELSIF TG_TABLE_NAME = 'command' THEN k := 'command'; i := r.id; h := r.host_id; s := r.session_id; ELSIF TG_TABLE_NAME = 'task' THEN k := 'task'; i := r.id; t := r.id;
+END IF;
+ -- Use the committed row versions. Reading the latest row during replay would
+ -- mistake a later write for what an earlier event changed.
+ IF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN
+  spend := 'none';
+ ELSIF TG_OP = 'INSERT' AND TG_TABLE_NAME IN ('session', 'execution') THEN
+  -- A direct session or run of an independent task cannot enter another task's
+  -- lineage. Leave legacy session attachments, reviews and delegated work broad.
+  IF TG_TABLE_NAME = 'session' THEN
+   IF NEW.parent_execution_id IS NULL THEN spend := 'task-root'; END IF;
+  ELSIF NEW.kind = 'agent_run' AND NEW.parent_execution_id IS NULL
+    AND NEW.delegation IS NULL AND NEW.review_task_id IS NULL
+    AND (NEW.session_id IS NULL OR EXISTS (
+      SELECT 1 FROM session s WHERE s.id = NEW.session_id AND s.task_id = NEW.task_id AND s.parent_execution_id IS NULL
+    )) THEN
+   spend := 'task-root';
+  END IF;
+  IF spend = 'task-root' THEN
+   SELECT 'task:' || t.id INTO spend FROM task t WHERE t.id = NEW.task_id AND t.project_id = NEW.project_id
+     AND t.created_by_execution_id IS NULL AND t.created_by_session_id IS NULL;
+  END IF;
+ ELSIF TG_OP = 'UPDATE' THEN
+  IF TG_TABLE_NAME = 'task' THEN
+   IF (OLD.id, OLD.project_id, OLD.tombstoned_at, OLD.created_by_execution_id, OLD.created_by_session_id)
+      IS NOT DISTINCT FROM (NEW.id, NEW.project_id, NEW.tombstoned_at, NEW.created_by_execution_id, NEW.created_by_session_id) THEN
+    spend := 'none';
+   END IF;
+  ELSIF TG_TABLE_NAME = 'session' THEN
+   IF (OLD.id, OLD.project_id, OLD.tombstoned_at, OLD.actor, OLD.directed_by, OLD.director_access_revoked_at,
+       OLD.task_id, OLD.parent_execution_id, OLD.created_by_execution_id, OLD.created_by_session_id)
+      IS NOT DISTINCT FROM
+      (NEW.id, NEW.project_id, NEW.tombstoned_at, NEW.actor, NEW.directed_by, NEW.director_access_revoked_at,
+       NEW.task_id, NEW.parent_execution_id, NEW.created_by_execution_id, NEW.created_by_session_id) THEN
+    spend := 'none';
+   END IF;
+  ELSIF TG_TABLE_NAME = 'execution' THEN
+   IF (OLD.id, OLD.seq, OLD.kind, OLD.project_id, OLD.tombstoned_at, OLD.directed_by, OLD.data ? 'directorAccessRevokedAt',
+       OLD.task_id, OLD.session_id, OLD.parent_execution_id, OLD.delegation, OLD.review_task_id, OLD.system_actor)
+      IS NOT DISTINCT FROM
+      (NEW.id, NEW.seq, NEW.kind, NEW.project_id, NEW.tombstoned_at, NEW.directed_by, NEW.data ? 'directorAccessRevokedAt',
+       NEW.task_id, NEW.session_id, NEW.parent_execution_id, NEW.delegation, NEW.review_task_id, NEW.system_actor) THEN
+    -- Legacy leaves without a start can still price at their last observation.
+    IF NOT fleet_spend_execution_changed(OLD, NEW)
+       AND (OLD.ended_at, OLD.data->>'startedAt') IS NOT DISTINCT FROM (NEW.ended_at, NEW.data->>'startedAt')
+       AND (NEW.started_at IS NOT NULL OR NEW.ended_at IS NOT NULL OR OLD.last_seen_at IS NOT DISTINCT FROM NEW.last_seen_at) THEN
+     spend := 'none';
+    ELSE
+     spend := 'leaf';
+    END IF;
+   END IF;
+  END IF;
+ END IF;
+ IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w := r.holder; st := nullif(r.target, ''); ELSIF TG_TABLE_NAME IN ('project_recommendation', 'project_recommendation_by_capability') THEN k := 'project-recommendation'; i := r.id; ELSIF TG_TABLE_NAME IN ('delivery_state', 'delivery_pr', 'delivery_run', 'delivery_release', 'delivery_check') THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) = (to_jsonb(NEW) - '{updated_at,attempts,next_attempt_at,last_error}'::text[]) THEN RETURN NULL; END IF; k := 'delivery'; i := r.id; ELSIF TG_TABLE_NAME = 'host_observation' THEN IF TG_OP = 'UPDATE' AND (to_jsonb(OLD) - '{last_seen_at,updated_at}'::text[]) = (to_jsonb(NEW) - '{last_seen_at,updated_at}'::text[]) THEN RETURN NULL; END IF; k := 'host'; i := r.id; h := r.id; ELSIF TG_TABLE_NAME = 'host_diagnosis' THEN IF TG_OP = 'UPDATE' AND OLD.reported_at IS NOT DISTINCT FROM NEW.reported_at THEN RETURN NULL; END IF; k := 'host'; i := r.host_id; h := r.host_id; ELSIF TG_TABLE_NAME IN ('managed_account', 'api_connection') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; w := r.holder; ELSIF TG_TABLE_NAME = 'connection_key' THEN k := 'connection-key'; i := r.id; ELSIF TG_TABLE_NAME IN ('access_grant', 'access_server') THEN k := replace(TG_TABLE_NAME, '_', '-'); i := r.id; ELSIF TG_TABLE_NAME = 'project_app' THEN k := 'project-app'; i := r.id; ELSIF TG_TABLE_NAME = 'session' THEN k := 'session'; i := r.id; s := r.id; ELSIF TG_TABLE_NAME IN ('message', 'event') THEN k := 'event'; i := r.id; s := r.session_id; ELSIF TG_TABLE_NAME = 'command' THEN k := 'command'; i := r.id; h := r.host_id; s := r.session_id; ELSIF TG_TABLE_NAME = 'task' THEN k := 'task'; i := r.id; t := r.id;
  task_signal := '';
  IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND
    (NEW.state, NEW.pause_reason, NEW.wait_reason) IS DISTINCT FROM (OLD.state, OLD.pause_reason, OLD.wait_reason)) THEN
@@ -706,7 +754,19 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    signal := '';
   END IF;
  END IF;
- ELSIF TG_TABLE_NAME = 'execution_totals' THEN SELECT e.kind::text, e.task_id, e.session_id, e.host_id INTO ek, t, s, h FROM execution e WHERE e.id = r.execution_id; IF ek = 'tool_run' THEN RETURN NULL; END IF; k := 'execution'; i := r.execution_id; signal := ''; ELSIF TG_TABLE_NAME = 'question' THEN k := 'question'; i := r.id; t := r.task_id; s := r.session_id;
+ ELSIF TG_TABLE_NAME = 'execution_totals' THEN SELECT e.kind::text, e.task_id, e.session_id, e.host_id, e.project_id INTO ek, t, s, h, ep FROM execution e WHERE e.id = r.execution_id;
+ IF ek = 'tool_run' THEN RETURN NULL; END IF;
+ k := 'execution'; i := r.execution_id; signal := '';
+ IF TG_OP <> 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM r.project_id THEN
+  spend := 'leaf';
+ ELSIF TG_OP = 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM NEW.project_id
+    AND (OLD.execution_id, OLD.project_id, OLD.directed_by) IS NOT DISTINCT FROM (NEW.execution_id, NEW.project_id, NEW.directed_by) THEN
+  IF NOT fleet_spend_totals_changed(OLD, NEW) THEN
+   spend := 'none';
+  ELSE
+   spend := 'leaf';
+  END IF;
+ END IF; ELSIF TG_TABLE_NAME = 'question' THEN k := 'question'; i := r.id; t := r.task_id; s := r.session_id;
  -- A direct human addressee can read the question even without a grant on its project.
  IF NOT (r.data ? 'deliveryAuthority') AND coalesce(r.addressed_to, '') NOT LIKE 'bot:%' THEN
   w := nullif(r.addressed_to, '');
@@ -722,7 +782,7 @@ END IF; IF TG_TABLE_NAME = 'audit_log' THEN k := 'setting-change'; i := r.id; w 
    'task', CASE WHEN NEW.target_kind = 'task' THEN NEW.target_id ELSE NEW.data->>'taskId' END,
    'owner', coalesce(NEW.given_to, NEW.held_by, 'bot:' || NEW.owner_bot_id));
  END IF;
- k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation, work_snapshot) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation, work); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
+ k := 'problem'; i := r.id; ELSIF TG_TABLE_NAME IN ('work_plan', 'board_message') THEN k := 'board'; i := r.scope_kind || ':' || r.scope_id; IF r.scope_kind = 'task' THEN t := r.scope_id; ELSIF r.scope_kind = 'session' THEN s := r.scope_id; END IF; ELSE RETURN NULL; END IF; INSERT INTO change(kind, id, task_id, session_id, host_id, project_id, op, actor, holder, setting_target, execution_watch_signal, task_watch_state, work_state, work_observation, work_snapshot, spend_impact) VALUES (k, i, t, s, h, r.project_id, left(TG_OP, 1), nullif(current_setting('fleet.actor', true), ''), w, st, signal, task_signal, work_state, work_observation, work, spend); PERFORM fleet_enqueue_wake('fleet_change', ''); RETURN NULL; END $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_conn_meta_all()
  RETURNS TABLE(id text, provider text)
@@ -1884,6 +1944,16 @@ CREATE OR REPLACE FUNCTION public.fleet_show_deleted()
  STABLE
 AS $function$ SELECT coalesce(current_setting('fleet.deleted', true), '') = 'on' $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_spend_execution_changed(o execution, n execution)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT (o.kind, o.state, o.project_id, o.task_id, o.session_id, o.bot_id, o.experiment_id, o.system_actor, o.profile_id, o.model, o.host_id, o.account_id, o.harness, o.started_at, o.tombstoned_at, o.data->>'connection', o.data->>'tool')
+    IS DISTINCT FROM
+    (n.kind, n.state, n.project_id, n.task_id, n.session_id, n.bot_id, n.experiment_id, n.system_actor, n.profile_id, n.model, n.host_id, n.account_id, n.harness, n.started_at, n.tombstoned_at, n.data->>'connection', n.data->>'tool')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_spend_items(p_kind text, by_tokens boolean, free_call boolean, is_sub boolean, direct_currency text, direct_amount numeric, conn_subject text, conn_unit text, conn_amount numeric, has_conn_cost boolean, p_model text, p_at timestamp with time zone, tin bigint, tout bigint, cache_read bigint, cache_write bigint, tokens_long jsonb)
  RETURNS TABLE(subject text, unit text, rate numeric, currency text, cost_basis text, amount numeric, price_id text, obs_ms bigint, unpriced bigint)
  LANGUAGE sql
@@ -1932,6 +2002,16 @@ AS $function$
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL
+$function$;
+
+CREATE OR REPLACE FUNCTION public.fleet_spend_totals_changed(o execution_totals, n execution_totals)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT (to_jsonb(o) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
+    IS DISTINCT FROM
+    (to_jsonb(n) - ARRAY['execution_id','computed_at','rate_limit_last','rate_limit_last_basis'])
 $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_task_derived(p_task text)

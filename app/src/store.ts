@@ -715,9 +715,25 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
  * (contracts: each operation's changes), and the change names no other entity than the request does. A setting-change
  * of another known person touches nothing here, and one of a known non-person target no personal read. This is the only invalidation rule; views write none.
  */
-export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
+export function touchedBy(c: Change, name: OpName, request: unknown, doc?: DocEntry): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
+  if (name === 'list_spend' && r.kind === 'tasks' && c.spendTaskRoot) {
+    return (r.rowIds as string[]).includes(c.spendTaskRoot);
+  }
+  if (name === 'list_spend' && c.spendLeaf) {
+    const spend = r as Ops['list_spend']['request'];
+    if (spend.kind === 'projects') {
+      return c.spendProjectId === undefined || spend.rowIds.includes(c.spendProjectId);
+    }
+    const cached = doc?.signal.peek();
+    // A structural or unseen change can make the old execution set incomplete. Until it is read back,
+    // keep any value change that the next snapshot might need.
+    if (cached && !cached.restored && !cached.stale) {
+      const watch = (cached.data as Ops['list_spend']['reply'] | null)?.watch;
+      if (watch) return watch.executionIds.includes(c.id);
+    }
+  }
   // A delivery observation may name only the project, while task_get is keyed by task.
   if (name === 'task_get' && c.kind === 'delivery' && !c.taskId) return true;
   if (name === 'questions_list' && c.kind !== 'question') {
@@ -992,7 +1008,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
+        if (d && (x.name === 'list_spend' || configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -1007,18 +1023,19 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const d = x.key ? docs.get(x.key) : undefined;
         const r = decisionRequest(x.name, x.request(), d?.signal.peek()?.data);
-        const relevant = cs.filter(c => touchedBy(c, x.name, r));
+        const relevant = cs.filter(c => touchedBy(c, x.name, r, d));
         if (!relevant.length) continue;
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
-        if (d && (configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
+        const spendLineage = x.name === 'list_spend' && relevant.some(c => !c.spendLeaf);
+        if (d && (spendLineage || configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
         else if (d && x.afterCurrent) invalidateDoc(d, false);
         readOrDefer(x);
       }
       for (const [k, d] of docs) {
         if (flights.get(k)?.readers.size || !d.name || d.request === undefined) continue;
         const r = decisionRequest(d.name, d.request, d.signal.peek()?.data);
-        if (cs.some(c => touchedBy(c, d.name!, r))) invalidateDoc(d);
+        if (cs.some(c => touchedBy(c, d.name!, r, d))) invalidateDoc(d);
       }
     },
   });

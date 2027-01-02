@@ -450,7 +450,8 @@ CREATE TABLE change (
   "delivery_watch_stage" text,
   "work_state" text,
   "work_observation" observation,
-  "work_snapshot" jsonb
+  "work_snapshot" jsonb,
+  "spend_impact" text
 );
 CREATE TABLE closed_delta_identity (
   "id" text NOT NULL,
@@ -2626,7 +2627,9 @@ CREATE FUNCTION fleet_session_hidden_lineage_count(sid text) RETURNS bigint LANG
 CREATE FUNCTION fleet_session_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_session_summary_recount(sid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_show_deleted() RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_spend_execution_changed(o execution, n execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_spend_items(p_kind text, by_tokens boolean, free_call boolean, is_sub boolean, direct_currency text, direct_amount numeric, conn_subject text, conn_unit text, conn_amount numeric, has_conn_cost boolean, p_model text, p_at timestamp with time zone, tin bigint, tout bigint, cache_read bigint, cache_write bigint, tokens_long jsonb) RETURNS TABLE(subject text, unit text, rate numeric, currency text, cost_basis text, amount numeric, price_id text, obs_ms bigint, unpriced bigint) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION fleet_spend_totals_changed(o execution_totals, n execution_totals) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_derived(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_hidden_lineage_count(tid text) RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_task_resource_lineage(row_id text, total_only boolean) RETURNS TABLE(scopes text[], scope_keys text[], leaf_ids text[], spawned_tasks jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
