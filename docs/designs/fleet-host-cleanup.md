@@ -151,6 +151,8 @@ For an ad hoc heavy command, use `scripts/check-scratch.sh -- command …`. In t
 
 Declare a Fleet task's fixture need through [task placement](../contracts/execution-and-dispatch.md#readiness-and-placement). If it first becomes known in the run, use the documented technical continuation before bootstrap. The runner also discovers PostgreSQL programs installed under `/usr/lib/postgresql`.
 
+For a browser check of that fixture, use the [run-local origin](../contracts/managed-browser.md#browser-runtime) through the [page-budget fixture launcher](../../scripts/README.md#inbox-baseline).
+
 The runner requires an absolute `TMPDIR` on a recognized disk filesystem and at least 8 GiB free before starting. This is startup headroom for the observed roughly 4.9 GB fixture plus build scratch. It is neither a disk reservation nor a quota. A check that writes a separate output directory must put it on disk too. The runner makes a private directory, sets the Go and general temporary paths, and stops only its own PostgreSQL before removing scratch. Abrupt execution termination uses the existing run marker and run-directory cleanup. Keep any requested artifacts in the worktree or the output directory.
 
 Run one heavy check in the foreground of its Fleet shell call. Cancel the owned call with its process-group control, or stop that specific Fleet execution and wait for its cleanup result. Sending TERM to the `go test` PID alone can leave compiler processes running.

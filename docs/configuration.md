@@ -173,6 +173,8 @@ At startup and every 10 minutes, eligible hosts check real navigation and the `s
 
 `FLEET_BROWSER_BINDINGS` names a private executor-owned JSON file keyed by project ID. A binding can grant `previewOrigins` (an explicit list of loopback HTTP origins with ports) or, for non-Fleet projects, `production`. A valid preview can still start if the production check fails.
 
+Fleet's [run-local PostgreSQL fixture](contracts/managed-browser.md#browser-runtime) receives its origin and socket path from the executor. It needs no entry in `previewOrigins`.
+
 For a generic production binding, set the canonical HTTPS origin without a trailing slash, path, query, fragment or user info. The `headers` object maps case-insensitive, unique header names to env variable names. Headers that control browser routing, cookies or HTTP framing are reserved. The credential file contains literal `KEY=value` entries with optional `export` prefixes or matching quotes. The executor never sources the file. Missing or empty values fail readiness.
 
 This example uses an illustrative DAM readiness path. Use the project's Fleet ID as the top-level key.

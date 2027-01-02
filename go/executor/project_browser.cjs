@@ -1,5 +1,6 @@
 // Trusted MCP adapter: page operations stay inside the project origin grant.
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const readline = require('node:readline');
 const net = require('node:net');
@@ -20,6 +21,8 @@ const pixelFlags = ['--disable-partial-raster'];
 const timeout=cfg.timeoutMs || 60000;
 const problems = {
   deniedOrigin: ['denied', 'origin-denied', 'Use a granted URL. Close the private scene first if one is open.'],
+  fixtureUnavailable: ['failed', 'fixture-unavailable', 'In the native shell, run scripts/check-scratch.sh --pg -- node scripts/page-budget.ts --serve-fixture /tasks and open its printed URL.'],
+  fixtureOpen: ['denied', 'fixture-origin-switch', 'Close the browser before switching between the fixture and another grant.'],
   deniedTool: ['denied', 'tool-or-route-denied', 'Use a tool and route allowed by the current grant.'],
   deniedCapture: ['denied', 'capture-denied', 'Open an opted-in site, private scene, or granted loopback preview in a fresh browser.'],
   diagnosticOpen: ['denied', 'browser-already-open', 'Close the browser before starting request outcome capture.'],
@@ -135,6 +138,9 @@ const liveZoomQualified = typeof cfg.zoomReplaySocket === 'string' && cfg.produc
   cfg.production.fleetReadOnly === true && !damOrigin;
 let liveZoom = false, zoomUnit;
 const allowed = new Set(previews);
+const fixtureOrigin = cfg.fixtureSocket && cfg.fixtureOrigin;
+let fixtureTransport;
+if (fixtureOrigin) allowed.add(fixtureOrigin);
 // Real zoom of local builds runs in the private network unit, so it goes with the loopback preview grant.
 const replaySocket = typeof cfg.zoomReplaySocket === 'string' && previews.size > 0 && !damOrigin ? cfg.zoomReplaySocket : '';
 if (cfg.production) allowed.add(cfg.production.origin);
@@ -184,6 +190,61 @@ function requestOrigin(url) {
   } catch {}
 }
 function permitted(url) { return allowed.has(requestOrigin(url)); }
+
+function openFixtureTransport() {
+  const directory = fs.openSync(path.dirname(cfg.fixtureSocket), fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+  // Linux O_PATH | O_NOFOLLOW pins the socket inode without following a replacement
+  // link or opening a file supplied by the fixture process.
+  let fd;
+  try {
+    fd = fs.openSync('/proc/self/fd/' + directory + '/' + path.basename(cfg.fixtureSocket), 0o10000000 | fs.constants.O_NOFOLLOW);
+  } finally {
+    fs.closeSync(directory);
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isSocket() || stat.nlink !== 1 || stat.uid !== process.getuid()) throw Error('invalid fixture socket');
+    const controller = new AbortController();
+    return {
+      socketPath: '/proc/self/fd/' + fd, signal: controller.signal,
+      close() { controller.abort(); fs.closeSync(fd); }
+    };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+const hopHeaders = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
+async function fixtureResponse(request, transport) {
+  const url = new URL(request.url);
+  const body = request.postDataEntries?.length && request.postDataEntries.every(entry => typeof entry.bytes === 'string')
+    ? Buffer.concat(request.postDataEntries.map(entry => Buffer.from(entry.bytes,'base64')))
+    : request.postData === undefined ? undefined : Buffer.from(request.postData);
+  if (request.hasPostData && !body) throw Error('fixture request body unavailable');
+  const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) =>
+    !hopHeaders.has(name.toLowerCase()) &&
+    !['accept-encoding','authorization','content-length','host'].includes(name.toLowerCase()) &&
+    !name.toLowerCase().startsWith('cf-access-')));
+  headers.host = url.host;
+  if (body) headers['content-length'] = body.length;
+  const response = await new Promise((resolve,reject)=>{
+    const outgoing = http.request({
+      socketPath:transport.socketPath, signal:AbortSignal.any([transport.signal,AbortSignal.timeout(timeout)]),
+      path:url.pathname + url.search, method:request.method, headers, agent:false,
+    },resolve);
+    outgoing.on('error',reject);
+    outgoing.end(body);
+  });
+  const responseHeaders = [];
+  for (let i=0;i<response.rawHeaders.length;i+=2) {
+    const name = response.rawHeaders[i];
+    if (!hopHeaders.has(name.toLowerCase())) responseHeaders.push({name,value:response.rawHeaders[i+1]});
+  }
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return {responseCode:response.statusCode,responseHeaders,body:Buffer.concat(chunks).toString('base64')};
+}
 function isSceneURL(raw) {
   return typeof raw === 'string' && activeScene?.documentURL === raw.split('#', 1)[0];
 }
@@ -552,6 +613,8 @@ async function close() {
     liveZoom=false;
     const unit=zoomUnit;
     zoomUnit=undefined;
+    fixtureTransport?.close();
+    fixtureTransport=undefined;
     if (requestOutcomes) {
       requestOutcomes.incomplete += requestOutcomes.pending.size;
       requestOutcomes.pending.clear();
@@ -605,7 +668,8 @@ async function paused(sessionId,event) {
   const origin = requestOrigin(request.url);
   const production = origin === cfg.production?.origin;
   const blocked = () => targetSend(sessionId,'Fetch.failRequest',{requestId:event.requestId,errorReason:'BlockedByClient'});
-  if(!allowed.has(origin) || (ownerTab && origin!==ownerTab.origin) ||
+  const fixture = origin === fixtureOrigin && Boolean(fixtureOrigin);
+  if(!allowed.has(origin) || fixture !== Boolean(fixtureTransport) || (ownerTab && origin!==ownerTab.origin) ||
       ((cfg.production?.managed || damOrigin) && production !== productionContext))
     return blocked();
   if (production && cfg.production.fleetReadOnly && !['GET','HEAD'].includes(request.method) &&
@@ -617,6 +681,13 @@ async function paused(sessionId,event) {
     url.hash='';
     if (url.href!==ownerTab.destination) return blocked();
     ownerTab.destination=undefined;
+  }
+  if (fixture) {
+    const transport = fixtureTransport;
+    const response = await fixtureResponse(request,transport).catch(()=>null);
+    if (closing || fixtureTransport!==transport || ownerTab?.retiring) return;
+    if (!response) return blocked();
+    return targetSend(sessionId,'Fetch.fulfillRequest',{requestId:event.requestId,...response});
   }
   let kind;
   if (damOrigin && production) {
@@ -701,7 +772,7 @@ async function attached(event, parentSession) {
   if(targetInfo.targetId===primaryTarget)initialResolve();
   if(tabSessions.get(sessionId)===tab && tab?.session===sessionId)tab.intercepted();
 }
-const fetchResolutions = new Set(['Fetch.continueRequest','Fetch.continueResponse','Fetch.failRequest']);
+const fetchResolutions = new Set(['Fetch.continueRequest','Fetch.continueResponse','Fetch.failRequest','Fetch.fulfillRequest']);
 async function targetMessage(event) {
   const message=JSON.parse(event.data);
   if('id' in message) {
@@ -742,8 +813,8 @@ function failClosed(reason = 'protocol') {
   zoomUnit?.close();
   close().catch(()=>{});
 }
-async function prepareBrowser(production) {
-  try { await open(production); }
+async function prepareBrowser(production, fixture = false) {
+  try { await open(production,fixture); }
   catch (error) {
     if (error instanceof BrowserProblem) throw error;
     throw new BrowserProblem('launch');
@@ -889,12 +960,16 @@ async function launchChromium() {
   }
   return endpoint;
 }
-async function open(production = false) {
+async function open(production = false, fixture = false) {
   starting=undefined;
   if(closing)await closing;
   if(liveZoom && !production)throw new BrowserProblem('zoomOrigin', true);
   if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
   if(browser)return;
+  if(fixture) {
+    try { fixtureTransport = openFixtureTransport(); }
+    catch { throw new BrowserProblem('fixtureUnavailable',true); }
+  }
   if (production && cfg.checkManagedIdentityOnOpen && !process.env.FLEET_HEAVY_CONTROL)
     throw new BrowserProblem('launch', true);
   productionContext=production;
@@ -1276,7 +1351,8 @@ function requirePreview(current, beforeCapture = false, allowSite = false) {
   if (allowSite && cfg.production?.capture === true && !damOrigin &&
       (!cfg.production.fleetReadOnly || cfg.checkGeneration === true) &&
       requestOrigin(url) === cfg.production.origin) return true;
-  if (usedProduction || !loopbackPreview(url)) throw new BrowserProblem('deniedCapture', beforeCapture);
+  if (usedProduction || !(loopbackPreview(url) || fixtureTransport && requestOrigin(url) === fixtureOrigin))
+    throw new BrowserProblem('deniedCapture', beforeCapture);
   return false;
 }
 // PNG tEXt chunk (keyword Fleet, value Possible personal data), including length and CRC.
@@ -2205,6 +2281,10 @@ async function call(req, signal, progress = {}) {
   if(req.method!=='tools/call') throw Error('unsupported method');
   const {name,arguments:a={}}=req.params;
   if(name==='zoom_replay') return zoomReplay(a,signal);
+  if(fixtureTransport && (name==='capture_matrix' || name==='open_scene' ||
+      (name==='navigate' && requestOrigin(a.url)!==fixtureOrigin))) throw new BrowserProblem('fixtureOpen',true);
+  if(browser && !fixtureTransport && name==='navigate' && fixtureOrigin && requestOrigin(a.url)===fixtureOrigin)
+    throw new BrowserProblem('fixtureOpen',true);
   if(liveZoom && (name==='capture_matrix' || name==='open_scene' ||
       (name==='navigate' && requestOrigin(a.url)!==cfg.production.origin))) throw new BrowserProblem('zoomOrigin', true);
   if(name==='capture_matrix' && matrixEnabled) {
@@ -2264,7 +2344,7 @@ async function call(req, signal, progress = {}) {
   if(name==='emulate') return emulate(a);
   if(name!=='navigate' && (!page || page.url() === 'about:blank')) throw new BrowserProblem('noPage', true);
   if(name==='screenshot') return screenshot(page,a,signal);
-  if(name==='navigate') await prepareBrowser(production);
+  if(name==='navigate') await prepareBrowser(production, Boolean(fixtureOrigin) && requestOrigin(a.url)===fixtureOrigin);
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   const current = page;
   if(name!=='navigate') requireScopedPage(current);

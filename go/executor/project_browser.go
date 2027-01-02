@@ -398,7 +398,7 @@ func serveProjectBrowser(arg string) error {
 			return err
 		}
 		obj, ok := cfg.(M)
-		if !ok || obj["production"] != nil || jIsTrue(obj, "privateScenes") {
+		if !ok || obj["production"] != nil || obj["fixtureSocket"] != nil || obj["fixtureOrigin"] != nil || jIsTrue(obj, "privateScenes") {
 			return errors.New("managed browser authority is ungranted")
 		}
 		if generation := os.Getenv("FLEET_MCP_GENERATION"); generation != "" && os.Getenv("FLEET_HEAVY_CONTROL") != "" {

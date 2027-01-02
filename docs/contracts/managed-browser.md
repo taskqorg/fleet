@@ -16,6 +16,14 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   install-path `bwrap` guard where Ubuntu's AppArmor refuses Chromium's user-namespace sandbox, so their unguarded
   `run-worker` MCP owner launches the hash-verified owned Chromium under the same generation, flag and peer-lifetime
   fence without weakening `bwrap` or Chromium's sandbox. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+- A writable Fleet run with managed browser access and Linux PostgreSQL fixture tools gets one
+  execution-specific HTTPS origin under `.invalid` and a socket path. The reserved HTTPS origin gives the
+  app a secure browser context. The [scratch fixture runner](execution-and-dispatch.md#readiness-and-placement)
+  can serve its app proxy at that socket. The browser adapter sends requests for the fixture origin only
+  to this socket, never to a TCP destination. While the fixture page is open, navigation and requests to
+  every other origin are refused. Close the browser before switching to another grant. An unavailable
+  fixture socket is refused before launching Chromium. The fixture owns its socket and the run owns
+  its directory and browser lifetime.
 - On Linux hosts configured for heavy-command admission, Codex allows 90 minutes for a
   `project-browser` tool call, including the admission wait and the operation. The same call waits
   on the original ticket. The adapter pauses its operation clock while awaiting Chromium admission
