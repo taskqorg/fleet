@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -264,6 +265,10 @@ func (c *change) setTouches(kinds ...string) {
 	case "leaf":
 		c.SpendLeaf = new(true)
 		c.SpendProjectId = c.ProjectID
+	default:
+		if taskID, ok := strings.CutPrefix(*c.SpendImpact, "task:"); ok && taskID != "" {
+			c.SpendTaskRoot = &taskID
+		}
 	}
 }
 

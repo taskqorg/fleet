@@ -209,6 +209,7 @@ type Change struct {
 	SettingTarget  *string    `json:"settingTarget,omitempty"`
 	SpendLeaf      *bool      `json:"spendLeaf,omitempty"`
 	SpendProjectId *string    `json:"spendProjectId,omitempty"`
+	SpendTaskRoot  *string    `json:"spendTaskRoot,omitempty"`
 	TaskId         *string    `json:"taskId"`
 	TaskState      *string    `json:"taskState,omitempty"`
 	Touches        []string   `json:"touches"`

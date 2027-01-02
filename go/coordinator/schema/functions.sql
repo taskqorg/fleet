@@ -680,6 +680,22 @@ END IF;
  -- mistake a later write for what an earlier event changed.
  IF TG_TABLE_NAME IN ('task_derived', 'task_dependency') THEN
   spend := 'none';
+ ELSIF TG_OP = 'INSERT' AND TG_TABLE_NAME IN ('session', 'execution') THEN
+  -- A direct session or run of an independent task cannot enter another task's
+  -- lineage. Leave legacy session attachments, reviews and delegated work broad.
+  IF TG_TABLE_NAME = 'session' THEN
+   IF NEW.parent_execution_id IS NULL THEN spend := 'task-root'; END IF;
+  ELSIF NEW.kind = 'agent_run' AND NEW.parent_execution_id IS NULL
+    AND NEW.delegation IS NULL AND NEW.review_task_id IS NULL
+    AND (NEW.session_id IS NULL OR EXISTS (
+      SELECT 1 FROM session s WHERE s.id = NEW.session_id AND s.task_id = NEW.task_id AND s.parent_execution_id IS NULL
+    )) THEN
+   spend := 'task-root';
+  END IF;
+  IF spend = 'task-root' THEN
+   SELECT 'task:' || t.id INTO spend FROM task t WHERE t.id = NEW.task_id AND t.project_id = NEW.project_id
+     AND t.created_by_execution_id IS NULL AND t.created_by_session_id IS NULL;
+  END IF;
  ELSIF TG_OP = 'UPDATE' THEN
   IF TG_TABLE_NAME = 'task' THEN
    IF (OLD.id, OLD.project_id, OLD.tombstoned_at, OLD.created_by_execution_id, OLD.created_by_session_id)
@@ -741,7 +757,9 @@ END IF;
  ELSIF TG_TABLE_NAME = 'execution_totals' THEN SELECT e.kind::text, e.task_id, e.session_id, e.host_id, e.project_id INTO ek, t, s, h, ep FROM execution e WHERE e.id = r.execution_id;
  IF ek = 'tool_run' THEN RETURN NULL; END IF;
  k := 'execution'; i := r.execution_id; signal := '';
- IF TG_OP = 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM NEW.project_id
+ IF TG_OP <> 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM r.project_id THEN
+  spend := 'leaf';
+ ELSIF TG_OP = 'UPDATE' AND ek IS NOT NULL AND ep IS NOT DISTINCT FROM NEW.project_id
     AND (OLD.execution_id, OLD.project_id, OLD.directed_by) IS NOT DISTINCT FROM (NEW.execution_id, NEW.project_id, NEW.directed_by) THEN
   IF NOT fleet_spend_totals_changed(OLD, NEW) THEN
    spend := 'none';

@@ -718,6 +718,9 @@ export function setIdentity(read: () => string | undefined) { identityKey = read
 export function touchedBy(c: Change, name: OpName, request: unknown, doc?: DocEntry): boolean {
   if (!c.touches?.includes(name)) return false;
   const r = { ...(request && typeof request === 'object' ? request as Record<string, unknown> : {}) };
+  if (name === 'list_spend' && r.kind === 'tasks' && c.spendTaskRoot) {
+    return (r.rowIds as string[]).includes(c.spendTaskRoot);
+  }
   if (name === 'list_spend' && c.spendLeaf) {
     const spend = r as Ops['list_spend']['request'];
     if (spend.kind === 'projects') {
@@ -726,7 +729,7 @@ export function touchedBy(c: Change, name: OpName, request: unknown, doc?: DocEn
     const cached = doc?.signal.peek();
     // A structural or unseen change can make the old execution set incomplete. Until it is read back,
     // keep any value change that the next snapshot might need.
-    if (cached && !doc?.dirty && !cached.restored && !cached.stale && !cached.error) {
+    if (cached && !cached.restored && !cached.stale) {
       const watch = (cached.data as Ops['list_spend']['reply'] | null)?.watch;
       if (watch) return watch.executionIds.includes(c.id);
     }
@@ -1005,7 +1008,7 @@ function watch(m: Mounted) {
       for (const x of mounted) {
         const f = x.key ? flights.get(x.key) : undefined;
         const d = x.key ? docs.get(x.key) : undefined;
-        if (d && (configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
+        if (d && (x.name === 'list_spend' || configurationObservation(x.name) || decisionRead(x.name) || x.liveObservation || positionRead(x.name, x.request()))) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
@@ -1024,7 +1027,8 @@ function watch(m: Mounted) {
         if (!relevant.length) continue;
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
-        if (d && (configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
+        const spendLineage = x.name === 'list_spend' && relevant.some(c => !c.spendLeaf);
+        if (d && (spendLineage || configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
         else if (d && x.afterCurrent) invalidateDoc(d, false);
         readOrDefer(x);
       }
