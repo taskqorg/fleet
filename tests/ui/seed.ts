@@ -110,7 +110,14 @@ export async function checkServer(o: {env?: Record<string, string>, store?: bool
   }
   const s3 = o.store ? {...await fakeS3(), secrets: mkdtempSync(join(tmpdir(), 'fleet-check-stores-'))} : undefined;
   // One database per check script, so checks of one worktree can run at once.
-  const c = await startCoordinator({name: (process.argv[1] ?? 'ui').split('/').pop()!.split('.')[0], env: {...o.env, ...(s3 ? {FLEET_STORE_SECRETS: s3.secrets, FLEET_STORE_ENDPOINT_HOSTS: '127.0.0.1'} : {})}});
+  const c = await startCoordinator({
+    name: (process.argv[1] ?? 'ui').split('/').pop()!.split('.')[0],
+    env: {
+      ...o.env,
+      ...(browserOrigin ? {FLEET_BROWSER_ORIGIN: browserOrigin} : {}),
+      ...(s3 ? {FLEET_STORE_SECRETS: s3.secrets, FLEET_STORE_ENDPOINT_HOSTS: '127.0.0.1'} : {}),
+    },
+  });
   const target = new URL(c.base);
   const proxy = http.createServer((req, res) => {
     o.intercept?.(req, res);
